@@ -88,7 +88,7 @@ func parseEmailDate(dateStr string) string {
 	return "unknown"
 }
 
-func processEmails(service *gmail.Service, userID string, labelAction LabelAction) {
+func processEmails(service *gmail.Service, userID string, labelAction LabelAction) error {
 	log.Printf("Processing label: %s", labelAction.Label)
 	for _, action := range labelAction.Actions {
 		query := fmt.Sprintf("label:%s subject:%s", labelAction.Label, action.SubjectFilter)
@@ -96,15 +96,13 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 		for {
 			msgs, err := service.Users.Messages.List(userID).Q(query).PageToken(nextPageToken).Do()
 			if err != nil {
-				log.Printf("Unable to list messages for label %s: %v", labelAction.Label, err)
-				break
+				return fmt.Errorf("list messages for label %s: %w", labelAction.Label, err)
 			}
 
 			for _, msg := range msgs.Messages {
 				m, err := service.Users.Messages.Get(userID, msg.Id).Do()
 				if err != nil {
-					log.Printf("Unable to retrieve message: %v", err)
-					continue
+					return fmt.Errorf("retrieve message %s: %w", msg.Id, err)
 				}
 
 				// Parse email date/time
@@ -125,8 +123,7 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 						if action.AttachmentNameFilter != "" {
 							matched, err := regexp.MatchString(action.AttachmentNameFilter, part.Filename)
 							if err != nil {
-								log.Printf("ERROR: Invalid regex pattern for attachment name filter: %v", err)
-								continue
+								return fmt.Errorf("invalid attachment name filter %q: %w", action.AttachmentNameFilter, err)
 							}
 							if !matched {
 								continue
@@ -135,22 +132,20 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 
 						attachment, err := service.Users.Messages.Attachments.Get(userID, msg.Id, part.Body.AttachmentId).Do()
 						if err != nil {
-							log.Printf("Unable to retrieve attachment: %v", err)
-							continue
+							return fmt.Errorf("retrieve attachment %s for message %s: %w", part.Filename, msg.Id, err)
 						}
 
 						data, err := base64.URLEncoding.DecodeString(attachment.Data)
 						if err != nil {
-							log.Printf("Failed to decode attachment data: %v", err)
-							continue
+							return fmt.Errorf("decode attachment %s for message %s: %w", part.Filename, msg.Id, err)
 						}
 
 						dir := action.SaveTo
 						if dir == "" {
-							log.Fatalf("SaveTo directory is empty for action: %+v", action)
+							return fmt.Errorf("SaveTo directory is empty for action: %+v", action)
 						}
-						if _, err := os.Stat(dir); os.IsNotExist(err) {
-							log.Fatalf("SaveTo directory does not exist: %s", dir)
+						if _, err := os.Stat(dir); err != nil {
+							return fmt.Errorf("SaveTo directory unavailable %s: %w", dir, err)
 						}
 
 						// Apply filename pattern
@@ -161,18 +156,16 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 
 						filePath := fmt.Sprintf("%s/%s", dir, filename)
 						if err := os.WriteFile(filePath, data, 0644); err != nil {
-							log.Printf("Failed to save attachment: %v", err)
-							continue
+							return fmt.Errorf("save attachment to %s: %w", filePath, err)
 						}
 						log.Printf("Saved attachment: %s", filePath)
 
-						if action.PdfPassword != "" && part.Filename[len(part.Filename)-4:] == ".pdf" {
+						if action.PdfPassword != "" && strings.HasSuffix(part.Filename, ".pdf") {
 							c := model.NewDefaultConfiguration()
 							c.UserPW = action.PdfPassword
 							c.Cmd = model.DECRYPT
-							err := api.DecryptFile(filePath, filePath, c)
-							if err != nil {
-								log.Fatalf("Failed to decrypt PDF file %s: %v", filePath, err)
+							if err := api.DecryptFile(filePath, filePath, c); err != nil {
+								return fmt.Errorf("decrypt PDF %s: %w", filePath, err)
 							}
 							log.Printf("Successfully decrypted PDF: %s", filePath)
 						}
@@ -180,14 +173,6 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 				}
 
 				if action.SaveAsPdf {
-					emailDate := "unknown"
-					for _, header := range m.Payload.Headers {
-						if header.Name == "Date" {
-							emailDate = parseEmailDate(header.Value)
-							break
-						}
-					}
-
 					// Extract subject
 					subject := "No Subject"
 					for _, header := range m.Payload.Headers {
@@ -198,36 +183,34 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 					}
 
 					// Extract body
-					body := ""
 					if m.Payload.Body != nil && m.Payload.Body.Data != "" {
 						data, err := base64.URLEncoding.DecodeString(m.Payload.Body.Data)
-						if err == nil {
-							body = string(data)
-						}
-
-						err = saveEmailAsPDF(msg.Id, emailDate, subject, body, action.SaveTo)
 						if err != nil {
-							log.Printf("Failed to save email as PDF: %v", err)
+							return fmt.Errorf("decode body for message %s: %w", msg.Id, err)
+						}
+						body := string(data)
+
+						if err := saveEmailAsPDF(msg.Id, emailDate, subject, body, action.SaveTo); err != nil {
+							return fmt.Errorf("save email %s as PDF: %w", msg.Id, err)
 						}
 					}
 				}
 
 				if action.MarkAsRead {
-					_, err := service.Users.Messages.Modify(userID, msg.Id, &gmail.ModifyMessageRequest{
+					if _, err := service.Users.Messages.Modify(userID, msg.Id, &gmail.ModifyMessageRequest{
 						RemoveLabelIds: []string{"UNREAD"},
-					}).Do()
-					if err != nil {
-						log.Printf("Failed to mark email as read: %v", err)
+					}).Do(); err != nil {
+						return fmt.Errorf("mark message %s as read: %w", msg.Id, err)
 					}
+					log.Printf("Marked email as read: %s", msg.Id)
 				}
 
 				if action.Delete {
 					log.Printf("Deleting email with ID: %s", msg.Id)
 					if err := service.Users.Messages.Delete(userID, msg.Id).Do(); err != nil {
-						log.Printf("Failed to delete email: %v", err)
+						return fmt.Errorf("delete message %s: %w", msg.Id, err)
 					}
 				}
-
 			}
 
 			nextPageToken = msgs.NextPageToken
@@ -236,4 +219,5 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 			}
 		}
 	}
+	return nil
 }

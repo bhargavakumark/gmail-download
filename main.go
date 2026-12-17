@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 
-	"golang.org/x/oauth2/google"
 	"google.golang.org/api/gmail/v1"
 	"google.golang.org/api/option"
 )
@@ -30,10 +29,6 @@ func loadConfig(filename string) (*Config, error) {
 }
 
 func main() {
-	if os.Getenv("GMAIL_CREDENTIALS_JSON") == "" {
-		log.Fatalf("Env variable GMAIL_CREDENTIALS_JSON not set")
-	}
-
 	userID := os.Getenv("GMAIL_USER")
 	if userID == "" {
 		log.Fatalf("Env variable GMAIL_USER not set")
@@ -50,43 +45,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("Unable to load config file: %v", err)
 	}
-	// Check if any action has Delete set to true
-	hasDelete := false
-	hasModify := false
-	for _, labelAction := range actionConfig.LabelActions {
-		for _, action := range labelAction.Actions {
-			if action.Delete {
-				hasDelete = true
-				break
-			}
-			if action.MarkAsRead {
-				hasModify = true
-				break
-			}
-		}
-	}
-	log.Printf("hasDelete: %v, hasModify: %v", hasDelete, hasModify)
-
-	// Load credentials.json from the same directory as the program
-	b, err := os.ReadFile(os.Getenv("GMAIL_CREDENTIALS_JSON"))
+	client, err := getClient(userID)
 	if err != nil {
-		log.Fatalf("unable to read client secret file: %v", err)
+		log.Fatalf("Unable to authenticate Gmail: %v", err)
 	}
-
-	// Authenticate with Gmail API
-	scope := gmail.GmailReadonlyScope
-	if hasModify {
-		scope = gmail.GmailModifyScope
-	}
-	if hasDelete {
-		scope = gmail.MailGoogleComScope
-	}
-	config, err := google.ConfigFromJSON(b, scope)
-	if err != nil {
-		log.Fatalf("unable to parse client secret file to config: %v", err)
-	}
-
-	client := getClient(config)
 
 	// Creating the gmail service.
 	svc, err := gmail.NewService(ctx, option.WithHTTPClient(client))
@@ -95,6 +57,8 @@ func main() {
 	}
 
 	for _, labelAction := range actionConfig.LabelActions {
-		processEmails(svc, userID, labelAction)
+		if err := processEmails(svc, userID, labelAction); err != nil {
+			log.Fatalf("Failed to process label %s: %v", labelAction.Label, err)
+		}
 	}
 }
