@@ -38,29 +38,21 @@ Gmail API access is bound to a google cloud project. You can use any existing go
 5. On the left pane of `API and Services`, select `Credentials`.
   1. Click `Create Credentials`, and select `OAuth Client ID`.
   2. Choose `Desktop App`.
-6. Downlaod the credentials and save as `credentials.json`
+6. Add the OAuth client credentials through `zerodha-trading auth setup --google`, which stores them in `~/.config/google/config.json`.
 
 
 ### Gmail Token
 
-When you run the program first time, it prompts you to authorize access:
+OAuth setup lives in `zerodha-trading`. Run its `auth setup` commands there; `gmail-download` reads the stored token from `~/.config/google/config.json` and never opens a browser or writes the config file.
 
-```
-Go to the following link in your browser then type the authorization code:`
-```
+1. `zerodha-trading auth setup --google` stores the OAuth client credentials for the account.
+2. `zerodha-trading auth setup --google-gmail-write` grants the `https://mail.google.com/` scope and saves it under the `gmail-write` alias.
 
-If you're not already signed in to your Google Account, sign in when prompted. If you're signed in to multiple accounts, select one account to use for authorization.
-
-Once authorizaiton you will be redirected to a URL like `http://localhost` whith will fail with 404 not found.
-
-The code you need to copy/paste into your terminal is in the URL. \&code=<long-code-is-here-copy-this>=https://. Copy this code and paste as input to the this program. It will save the token as `token.json` locally. Next time you run the program, you aren't prompted for authorization.
-
-Note: The authentication scope required for doing changes to gmail requires app to be verified as per https://developers.google.com/gmail/api/auth/scopes#scopes.
+On each run, `gmail-download` loads the `gmail-write` token, checks that the token account matches `GMAIL_USER`, and refreshes the access token. If Google rejects the refresh token, the run fails and tells you to run `zerodha-trading auth setup --google-gmail-write --force`.
 
 ### Environment Variables:
 
-* `GMAIL_CREDENTIALS_JSON`: Path to the credentials.json file.
-* `GMAIL_USER`: Gmail user ID (usually your email address).
+* `GMAIL_USER`: Gmail user ID (usually your email address). Must match the account that owns the `gmail-write` token.
 * `GMAIL_ACTION_CONFIG`: Path to the JSON configuration file.
 
 ## Installation
@@ -75,7 +67,7 @@ cd gmail-download
 Build the executable:
 
 ```bash
-go build -o gmail-downlaod
+go build -o gmail-download
 ```
 
 ## Configuration
@@ -95,7 +87,7 @@ Create a JSON configuration file (e.g., config.json) to define actions for speci
           "delete_email": false,
           "save_to": "/path/to/save",
           "pdf_password": "yourpassword",
-          "filename_pattern": "attachment_{{date}}_{{email_id}}",
+          "filename_pattern": "{date}_{original}",
           "save_as_pdf": true
         }
       ]
@@ -114,7 +106,7 @@ Create a JSON configuration file (e.g., config.json) to define actions for speci
 * **delete_email**: Delete the email after processing (true/false).
 * **save_to**: Directory to save downloaded files or PDFs.
 * **pdf_password**: Password to decrypt PDFs (leave empty if not needed).
-* **filename_pattern**: Pattern for naming files (supports {date} and {email_id} placeholders).
+* **filename_pattern**: Pattern for naming files (supports {date} and {original} placeholders).
 * **save_as_pdf**: Save the email content as a PDF (true/false).
 
 ## Usage
@@ -122,7 +114,6 @@ Create a JSON configuration file (e.g., config.json) to define actions for speci
 Set up the environment variables:
 
 ```bash
-export GMAIL_CREDENTIALS_JSON=/path/to/credentials.json
 export GMAIL_USER=your-email@gmail.com
 export GMAIL_ACTION_CONFIG=/path/to/config.json
 ```
@@ -135,9 +126,5 @@ Run the tool:
 
 ## OAuth Scopes
 
-The tool dynamically selects the Gmail API scopes based on the actions specified in the configuration:
-
-* Read-only: https://www.googleapis.com/auth/gmail.readonly (default).
-* Modify: https://www.googleapis.com/auth/gmail.modify (for marking as read).
-* Full Access: https://mail.google.com/ (for deleting emails).
+The tool uses the `gmail-write` token from `~/.config/google/config.json`, granted with `https://mail.google.com/`. That scope covers reading messages, marking them as read, and deleting them. Scope selection happens during `zerodha-trading auth setup --google-gmail-write`, not at runtime.
 
