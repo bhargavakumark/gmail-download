@@ -43,12 +43,12 @@ Gmail API access is bound to a google cloud project. You can use any existing go
 
 ### Gmail Token
 
-OAuth setup lives in `zerodha-trading`. Run its `auth setup` commands there; `gmail-download` reads the stored token from `~/.config/google/config.json` and never opens a browser or writes the config file.
+OAuth setup lives in `auth-config`. Run its commands there; `gmail-download` reads the stored token from `~/.config/google/config.json` via the shared package and never opens a browser.
 
-1. `zerodha-trading auth setup --google` stores the OAuth client credentials for the account.
-2. `zerodha-trading auth setup --google-gmail-write` grants the `https://mail.google.com/` scope and saves it under the `gmail-write` alias.
+1. `auth-config google setup --grant readonly --account <email>` stores the OAuth client credentials for the account.
+2. `auth-config google setup --grant gmail-write --account <email>` grants the `https://mail.google.com/` scope and saves it under the `gmail-write` alias.
 
-On each run, `gmail-download` loads the `gmail-write` token, checks that the token account matches `GMAIL_USER`, and refreshes the access token. If Google rejects the refresh token, the run fails and tells you to run `zerodha-trading auth setup --google-gmail-write --force`.
+On each run, `gmail-download` loads the `gmail-write` token for `GMAIL_USER` and refreshes the access token when needed. If Google rejects the refresh token, auth-config clears only that stored refresh token and the run fails with the setup command to run again.
 
 ### Environment Variables:
 
@@ -126,5 +126,5 @@ Run the tool:
 
 ## OAuth Scopes
 
-The tool uses the `gmail-write` token from `~/.config/google/config.json`, granted with `https://mail.google.com/`. That scope covers reading messages, marking them as read, and deleting them. Scope selection happens during `zerodha-trading auth setup --google-gmail-write`, not at runtime.
+The tool uses the `gmail-write` token from `~/.config/google/config.json`, granted with `https://mail.google.com/`. That scope covers reading messages, marking them as read, and deleting them. Scope selection happens during `auth-config google setup --grant gmail-write`, not at runtime.
 
