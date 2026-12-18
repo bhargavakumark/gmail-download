@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"fmt"
+	"html"
 	"log"
 	"os"
 	"regexp"
@@ -33,19 +34,96 @@ type LabelAction struct {
 	Actions []Action `json:"actions"`
 }
 
+var (
+	htmlScriptStyleRe = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
+	htmlBreakRe       = regexp.MustCompile(`(?i)<(br|/p|/div|/tr|/li)[^>]*>`)
+	htmlTagRe         = regexp.MustCompile(`(?s)<[^>]*>`)
+)
+
+func htmlToText(s string) string {
+	s = htmlScriptStyleRe.ReplaceAllString(s, "")
+	s = htmlBreakRe.ReplaceAllString(s, "\n")
+	s = htmlTagRe.ReplaceAllString(s, "")
+	s = html.UnescapeString(s)
+	return strings.TrimSpace(s)
+}
+
+func findTextParts(part *gmail.MessagePart) (plain, htmlPart string) {
+	if part == nil {
+		return "", ""
+	}
+	if part.Body != nil && part.Body.Data != "" {
+		switch part.MimeType {
+		case "text/plain":
+			if plain == "" {
+				plain = part.Body.Data
+			}
+		case "text/html":
+			if htmlPart == "" {
+				htmlPart = part.Body.Data
+			}
+		}
+	}
+	for _, child := range part.Parts {
+		childPlain, childHTML := findTextParts(child)
+		if plain == "" {
+			plain = childPlain
+		}
+		if htmlPart == "" {
+			htmlPart = childHTML
+		}
+	}
+	return plain, htmlPart
+}
+
+func extractEmailBody(payload *gmail.MessagePart) (string, error) {
+	plain, htmlPart := findTextParts(payload)
+	if plain == "" && htmlPart == "" {
+		return "", fmt.Errorf("no text or html body found")
+	}
+
+	body := plain
+	if body == "" {
+		body = htmlPart
+	}
+	data, err := base64.URLEncoding.DecodeString(body)
+	if err != nil {
+		return "", fmt.Errorf("decode email body: %w", err)
+	}
+
+	if plain == "" {
+		return htmlToText(string(data)), nil
+	}
+	return string(data), nil
+}
+
 // saveEmailAsPDF saves the email content as a PDF file.
-func saveEmailAsPDF(emailID, emailDate, subject, body, saveDir string) error {
+func saveEmailAsPDF(emailID, rawDate, subject, body, saveDir, filenamePattern string) error {
 	if _, err := os.Stat(saveDir); os.IsNotExist(err) {
 		return fmt.Errorf("save directory does not exist: %s", saveDir)
 	}
 
-	filename := fmt.Sprintf("%s/email_%s_%s.pdf", saveDir, emailDate, emailID)
+	parsedDate, err := parseEmailDate(rawDate)
+	if err != nil {
+		return fmt.Errorf("parse email date: %w", err)
+	}
+	formattedDate := parsedDate.Format("2006-01-02_15-04-05")
+
+	filename := fmt.Sprintf("email_%s_%s.pdf", formattedDate, emailID)
+	if filenamePattern != "" {
+		filename, err = formatFilename(filenamePattern, "", rawDate)
+		if err != nil {
+			return fmt.Errorf("format pdf filename: %w", err)
+		}
+	}
+
+	filePath := fmt.Sprintf("%s/%s", saveDir, filename)
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetFont("Arial", "", 12)
 	pdf.AddPage()
 
 	pdf.CellFormat(0, 10, fmt.Sprintf("Email ID: %s", emailID), "", 1, "L", false, 0, "")
-	pdf.CellFormat(0, 10, fmt.Sprintf("Date: %s", emailDate), "", 1, "L", false, 0, "")
+	pdf.CellFormat(0, 10, fmt.Sprintf("Date: %s", formattedDate), "", 1, "L", false, 0, "")
 	pdf.CellFormat(0, 10, fmt.Sprintf("Subject: %s", subject), "", 1, "L", false, 0, "")
 
 	// Add a line break
@@ -53,12 +131,11 @@ func saveEmailAsPDF(emailID, emailDate, subject, body, saveDir string) error {
 
 	pdf.MultiCell(0, 10, body, "", "L", false)
 
-	err := pdf.OutputFileAndClose(filename)
-	if err != nil {
+	if err := pdf.OutputFileAndClose(filePath); err != nil {
 		return fmt.Errorf("failed to save PDF: %v", err)
 	}
 
-	log.Printf("Saved email as PDF: %s", filename)
+	log.Printf("Saved email as PDF: %s", filePath)
 	return nil
 }
 
@@ -230,17 +307,13 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 						}
 					}
 
-					// Extract body
-					if m.Payload.Body != nil && m.Payload.Body.Data != "" {
-						data, err := base64.URLEncoding.DecodeString(m.Payload.Body.Data)
-						if err != nil {
-							return fmt.Errorf("decode body for message %s: %w", msg.Id, err)
-						}
-						body := string(data)
+					body, err := extractEmailBody(m.Payload)
+					if err != nil {
+						return fmt.Errorf("extract body for message %s: %w", msg.Id, err)
+					}
 
-						if err := saveEmailAsPDF(msg.Id, rawDate, subject, body, action.SaveTo); err != nil {
-							return fmt.Errorf("save email %s as PDF: %w", msg.Id, err)
-						}
+					if err := saveEmailAsPDF(msg.Id, rawDate, subject, body, action.SaveTo, action.FilenamePattern); err != nil {
+						return fmt.Errorf("save email %s as PDF: %w", msg.Id, err)
 					}
 				}
 
