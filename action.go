@@ -99,6 +99,21 @@ func parseEmailDate(dateStr string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("cannot parse email date: %q", dateStr)
 }
 
+func attachmentParts(part *gmail.MessagePart) []*gmail.MessagePart {
+	if part == nil {
+		return nil
+	}
+
+	var parts []*gmail.MessagePart
+	if part.Filename != "" && part.Body != nil && part.Body.AttachmentId != "" {
+		parts = append(parts, part)
+	}
+	for _, child := range part.Parts {
+		parts = append(parts, attachmentParts(child)...)
+	}
+	return parts
+}
+
 func processEmails(service *gmail.Service, userID string, labelAction LabelAction) error {
 	log.Printf("Processing label: %s", labelAction.Label)
 	for _, action := range labelAction.Actions {
@@ -124,12 +139,10 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 					}
 				}
 
-				if action.Download {
-					for _, part := range m.Payload.Parts {
-						if part.Filename == "" || part.Body.AttachmentId == "" {
-							continue
-						}
+				savedCount := 0
 
+				if action.Download {
+					for _, part := range attachmentParts(m.Payload) {
 						if action.AttachmentNameFilter != "" {
 							matched, err := regexp.MatchString(action.AttachmentNameFilter, part.Filename)
 							if err != nil {
@@ -172,6 +185,7 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 							return fmt.Errorf("save attachment to %s: %w", filePath, err)
 						}
 						log.Printf("Saved attachment: %s", filePath)
+						savedCount++
 
 						if action.PdfPassword != "" && strings.HasSuffix(part.Filename, ".pdf") {
 							c := model.NewDefaultConfiguration()
@@ -209,19 +223,23 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 					}
 				}
 
-				if action.MarkAsRead {
-					if _, err := service.Users.Messages.Modify(userID, msg.Id, &gmail.ModifyMessageRequest{
-						RemoveLabelIds: []string{"UNREAD"},
-					}).Do(); err != nil {
-						return fmt.Errorf("mark message %s as read: %w", msg.Id, err)
+				if action.Download && savedCount == 0 {
+					log.Printf("No matching attachment saved for message %s; skipping mark_as_read and delete", msg.Id)
+				} else {
+					if action.MarkAsRead {
+						if _, err := service.Users.Messages.Modify(userID, msg.Id, &gmail.ModifyMessageRequest{
+							RemoveLabelIds: []string{"UNREAD"},
+						}).Do(); err != nil {
+							return fmt.Errorf("mark message %s as read: %w", msg.Id, err)
+						}
+						log.Printf("Marked email as read: %s", msg.Id)
 					}
-					log.Printf("Marked email as read: %s", msg.Id)
-				}
 
-				if action.Delete {
-					log.Printf("Deleting email with ID: %s", msg.Id)
-					if err := service.Users.Messages.Delete(userID, msg.Id).Do(); err != nil {
-						return fmt.Errorf("delete message %s: %w", msg.Id, err)
+					if action.Delete {
+						log.Printf("Deleting email with ID: %s", msg.Id)
+						if err := service.Users.Messages.Delete(userID, msg.Id).Do(); err != nil {
+							return fmt.Errorf("delete message %s: %w", msg.Id, err)
+						}
 					}
 				}
 			}
