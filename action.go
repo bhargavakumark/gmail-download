@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/base64"
 	"fmt"
-	"html"
 	"log"
+	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -34,19 +36,7 @@ type LabelAction struct {
 	Actions []Action `json:"actions"`
 }
 
-var (
-	htmlScriptStyleRe = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
-	htmlBreakRe       = regexp.MustCompile(`(?i)<(br|/p|/div|/tr|/li)[^>]*>`)
-	htmlTagRe         = regexp.MustCompile(`(?s)<[^>]*>`)
-)
-
-func htmlToText(s string) string {
-	s = htmlScriptStyleRe.ReplaceAllString(s, "")
-	s = htmlBreakRe.ReplaceAllString(s, "\n")
-	s = htmlTagRe.ReplaceAllString(s, "")
-	s = html.UnescapeString(s)
-	return strings.TrimSpace(s)
-}
+const chromeBinary = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 func findTextParts(part *gmail.MessagePart) (plain, htmlPart string) {
 	if part == nil {
@@ -76,29 +66,72 @@ func findTextParts(part *gmail.MessagePart) (plain, htmlPart string) {
 	return plain, htmlPart
 }
 
-func extractEmailBody(payload *gmail.MessagePart) (string, error) {
+func extractEmailBody(payload *gmail.MessagePart) (string, bool, error) {
 	plain, htmlPart := findTextParts(payload)
 	if plain == "" && htmlPart == "" {
-		return "", fmt.Errorf("no text or html body found")
+		return "", false, fmt.Errorf("no text or html body found")
 	}
 
-	body := plain
-	if body == "" {
-		body = htmlPart
+	if htmlPart != "" {
+		data, err := base64.URLEncoding.DecodeString(htmlPart)
+		if err != nil {
+			return "", false, fmt.Errorf("decode html email body: %w", err)
+		}
+		return string(data), true, nil
 	}
-	data, err := base64.URLEncoding.DecodeString(body)
+
+	data, err := base64.URLEncoding.DecodeString(plain)
 	if err != nil {
-		return "", fmt.Errorf("decode email body: %w", err)
+		return "", false, fmt.Errorf("decode text email body: %w", err)
+	}
+	return string(data), false, nil
+}
+
+func renderHTMLToPDF(htmlBody, filePath string) error {
+	if _, err := os.Stat(chromeBinary); err != nil {
+		return fmt.Errorf("chrome binary unavailable: %s: %w", chromeBinary, err)
 	}
 
-	if plain == "" {
-		return htmlToText(string(data)), nil
+	tmpDir, err := os.MkdirTemp("", "gmail-download-*")
+	if err != nil {
+		return fmt.Errorf("create temp dir: %w", err)
 	}
-	return string(data), nil
+	defer os.RemoveAll(tmpDir)
+
+	htmlPath := filepath.Join(tmpDir, "email.html")
+	wrapped := "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>" + htmlBody + "</body></html>"
+	if err := os.WriteFile(htmlPath, []byte(wrapped), 0644); err != nil {
+		return fmt.Errorf("write html file: %w", err)
+	}
+
+	absHTML, err := filepath.Abs(htmlPath)
+	if err != nil {
+		return fmt.Errorf("resolve html path: %w", err)
+	}
+	absOut, err := filepath.Abs(filePath)
+	if err != nil {
+		return fmt.Errorf("resolve pdf path: %w", err)
+	}
+	fileURL := (&url.URL{Scheme: "file", Path: absHTML}).String()
+
+	profileDir := filepath.Join(tmpDir, "chrome-profile")
+	cmd := exec.Command(chromeBinary,
+		"--headless=new",
+		"--disable-gpu",
+		"--no-pdf-header-footer",
+		"--user-data-dir="+profileDir,
+		"--print-to-pdf="+absOut,
+		fileURL,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("chrome print to pdf: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // saveEmailAsPDF saves the email content as a PDF file.
-func saveEmailAsPDF(emailID, rawDate, subject, body, saveDir, filenamePattern string) error {
+func saveEmailAsPDF(emailID, rawDate, subject, body, saveDir, filenamePattern string, isHTML bool) error {
 	if _, err := os.Stat(saveDir); os.IsNotExist(err) {
 		return fmt.Errorf("save directory does not exist: %s", saveDir)
 	}
@@ -118,6 +151,15 @@ func saveEmailAsPDF(emailID, rawDate, subject, body, saveDir, filenamePattern st
 	}
 
 	filePath := fmt.Sprintf("%s/%s", saveDir, filename)
+
+	if isHTML {
+		if err := renderHTMLToPDF(body, filePath); err != nil {
+			return err
+		}
+		log.Printf("Saved email as PDF: %s", filePath)
+		return nil
+	}
+
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetFont("Arial", "", 12)
 	pdf.AddPage()
@@ -307,12 +349,12 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 						}
 					}
 
-					body, err := extractEmailBody(m.Payload)
+					body, isHTML, err := extractEmailBody(m.Payload)
 					if err != nil {
 						return fmt.Errorf("extract body for message %s: %w", msg.Id, err)
 					}
 
-					if err := saveEmailAsPDF(msg.Id, rawDate, subject, body, action.SaveTo, action.FilenamePattern); err != nil {
+					if err := saveEmailAsPDF(msg.Id, rawDate, subject, body, action.SaveTo, action.FilenamePattern, isHTML); err != nil {
 						return fmt.Errorf("save email %s as PDF: %w", msg.Id, err)
 					}
 				}
