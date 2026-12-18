@@ -16,15 +16,16 @@ import (
 )
 
 type Action struct {
-	SubjectFilter        string `json:"subject_filter"`
-	Download             bool   `json:"download_attachment"`
-	MarkAsRead           bool   `json:"mark_as_read"`
-	Delete               bool   `json:"delete_email"`
-	SaveTo               string `json:"save_to"`
-	PdfPassword          string `json:"pdf_password"`
-	FilenamePattern      string `json:"filename_pattern"`
-	SaveAsPdf            bool   `json:"save_as_pdf"`
-	AttachmentNameFilter string `json:"attachment_name_filter"`
+	SubjectFilter           string `json:"subject_filter"`
+	Download                bool   `json:"download_attachment"`
+	MarkAsRead              bool   `json:"mark_as_read"`
+	Delete                  bool   `json:"delete_email"`
+	SaveTo                  string `json:"save_to"`
+	PdfPassword             string `json:"pdf_password"`
+	FilenamePattern         string `json:"filename_pattern"`
+	SaveAsPdf               bool   `json:"save_as_pdf"`
+	AttachmentNameFilter    string `json:"attachment_name_filter"`
+	ExpectedAttachmentCount int    `json:"expected_attachment_count"`
 }
 
 type LabelAction struct {
@@ -124,6 +125,9 @@ func attachmentParts(part *gmail.MessagePart) []*gmail.MessagePart {
 func processEmails(service *gmail.Service, userID string, labelAction LabelAction) error {
 	log.Printf("Processing label: %s", labelAction.Label)
 	for _, action := range labelAction.Actions {
+		if action.ExpectedAttachmentCount < 0 {
+			return fmt.Errorf("expected_attachment_count must not be negative: %d", action.ExpectedAttachmentCount)
+		}
 		query := fmt.Sprintf("label:%s subject:%s", labelAction.Label, action.SubjectFilter)
 		nextPageToken := ""
 		for {
@@ -149,6 +153,7 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 				savedCount := 0
 
 				if action.Download {
+					var parts []*gmail.MessagePart
 					for _, part := range attachmentParts(m.Payload) {
 						if action.AttachmentNameFilter != "" {
 							matched, err := regexp.MatchString(action.AttachmentNameFilter, part.Filename)
@@ -159,6 +164,15 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 								continue
 							}
 						}
+						parts = append(parts, part)
+					}
+
+					if action.ExpectedAttachmentCount > 0 && len(parts) != action.ExpectedAttachmentCount {
+						log.Printf("Message %s: expected %d matching attachments, found %d; skipping", msg.Id, action.ExpectedAttachmentCount, len(parts))
+						continue
+					}
+
+					for _, part := range parts {
 
 						attachment, err := service.Users.Messages.Attachments.Get(userID, msg.Id, part.Body.AttachmentId).Do()
 						if err != nil {
