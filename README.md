@@ -2,58 +2,80 @@
 
 ## Overview
 
-This tool automates various tasks for Gmail accounts using the Gmail API. It allows users to configure actions for specific email labels, such as downloading attachments, marking emails as read, saving emails as PDFs, or deleting emails. The configuration is defined via a JSON file, enabling flexibility and customization.
-
-A simple program to download emails from gmail and save them to local folder. And optionally delete them from gmail
+This tool uses the Gmail API to process messages that match labels and
+subject filters. For each matching message it can download attachments,
+save the message as a PDF, mark the message as read, and delete the
+message. Actions are defined in a JSON configuration file.
 
 ## Features
 
-- **Filter Emails by Label and Subject**: Process emails based on specific Gmail labels and subject filters.
-- **Download Attachments**: Save email attachments to a specified directory.
-- **Filter Attachments by Name**: Download attachments only if their filenames match specified patterns (e.g., files ending with .pdf).
-- **Save Emails as PDFs**: Save email content as PDF files with unique filenames.
-- **Mark Emails as Read**: Automatically mark processed emails as read.
-- **Delete Emails**: Remove emails from the inbox.
-- **Secure PDF Processing**: Decrypt PDFs using a provided password.
-- **Customizable Filename Patterns**: Rename downloaded files based on email date and a configurable pattern.a
+- Filter emails by Gmail label and subject terms.
+- Download attachments to a directory.
+- Download only attachments whose filename matches a regular expression.
+- Decrypt password protected PDFs.
+- Rename saved files with a filename pattern.
+- Save the email body as a PDF.
+- Mark processed emails as read.
+- Delete emails after processing.
+- Skip an email when the matching attachment count is not as expected.
 
 ## Prerequisites
 
-Go Environment: Ensure Go is installed and configured.
+- Go is installed and configured.
+- A Google Cloud project with the Gmail API enabled.
+- OAuth client credentials for a Desktop App.
+- The `auth-config` tool, used to store credentials and tokens.
+- Google Chrome, at
+  `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`, only
+  needed when `save_as_pdf` renders an HTML email.
 
-### Google cloud project and API credentials
+### Create Google OAuth credentials
 
-Gmail API access is bound to a google cloud project. You can use any existing google cloud project tied to your gmail.com address, or create a new project. 
+Gmail API access belongs to a Google Cloud project. You can use an
+existing project or create a new one.
 
-1. Visit `https://console.cloud.google.com` with your gmail identity and create a new project or use an existing project.
-2. Search for `APIs and Services` and visit `Enable APIs and Services` and enable `Gmail API` service. This allows API calls to gmail service on this project. This grants API acesss, not access to actual gmail account.
-3. As per google cloud documentation here [Create Credentials](https://developers.google.com/workspace/guides/create-credentials#choose_the_access_credential_that_is_right_for_you), you would need to use OAuth based login to request access to email.
-4. In console search for `OAuth consent screen`, you will be provided an option of `User Type` as `Internal` or `External`. If you are not a workspace user, you will not have an option to use `Internal`. Select `External`.
-  1. Give some dummy value for `App name` like `gmail-download`.
-  2. Give `User support email` as you personal email address.
-  3. Give `Developer contact information` as your personal email address.
-  4. Click `Save and Continue` to next page.
-  5. Click `Save and Continue` in the scopes page.
-  6. In `Test Users` screen, add a new user with your personal email address. `Save and Continue`.
-5. On the left pane of `API and Services`, select `Credentials`.
-  1. Click `Create Credentials`, and select `OAuth Client ID`.
-  2. Choose `Desktop App`.
-6. Add the OAuth client credentials through `zerodha-trading auth setup --google`, which stores them in `~/.config/google/config.json`.
+1. Open `https://console.cloud.google.com` and create a project, or select
+   an existing project.
+2. Search for `APIs and Services`, select `Enable APIs and Services`, and
+   enable `Gmail API`. This lets the project call the Gmail API. It does
+   not grant access to any Gmail account.
+3. Follow the Google documentation to create OAuth credentials:
+   [Create Credentials](https://developers.google.com/workspace/guides/create-credentials#choose_the_access_credential_that_is_right_for_you).
+4. In the console, search for `OAuth consent screen`. For `User Type`,
+   select `External` if `Internal` is not available.
+   1. Enter an app name, such as `gmail-download`.
+   2. Enter your email address for `User support email`.
+   3. Enter your email address for `Developer contact information`.
+   4. Click `Save and Continue`.
+   5. Click `Save and Continue` on the scopes page.
+   6. In `Test Users`, add your email address and click `Save and Continue`.
+5. In the left menu, open `API and Services`, then `Credentials`.
+   1. Click `Create Credentials` and select `OAuth Client ID`.
+   2. Select `Desktop App`.
+6. Keep the generated client ID and client secret for the next section.
 
+### Store credentials and token
 
-### Gmail Token
+`auth-config` stores the OAuth client credentials and tokens in
+`~/.config/google/config.json`. `gmail-download` reads this file and
+never opens a browser.
 
-OAuth setup lives in `auth-config`. Run its commands there; `gmail-download` reads the stored token from `~/.config/google/config.json` via the shared package and never opens a browser.
+1. `auth-config google setup --grant readonly --account <email>` stores
+   the OAuth client credentials for the account.
+2. `auth-config google setup --grant gmail-write --account <email>`
+   grants the `https://mail.google.com/` scope and saves the token under
+   the `gmail-write` alias.
 
-1. `auth-config google setup --grant readonly --account <email>` stores the OAuth client credentials for the account.
-2. `auth-config google setup --grant gmail-write --account <email>` grants the `https://mail.google.com/` scope and saves it under the `gmail-write` alias.
+On each run, `gmail-download` loads the `gmail-write` token for
+`GMAIL_USER` and refreshes the access token when needed. If Google rejects
+the refresh token, auth-config clears only that stored refresh token and
+the run fails with the setup command to run again.
 
-On each run, `gmail-download` loads the `gmail-write` token for `GMAIL_USER` and refreshes the access token when needed. If Google rejects the refresh token, auth-config clears only that stored refresh token and the run fails with the setup command to run again.
+### Environment variables
 
-### Environment Variables:
-
-* `GMAIL_USER`: Gmail user ID (usually your email address). Must match the account that owns the `gmail-write` token.
-* `GMAIL_ACTION_CONFIG`: Path to the JSON configuration file.
+- `GMAIL_USER`: Gmail user ID, usually your email address. Must match the
+  account that owns the `gmail-write` token.
+- `GMAIL_ACTION_CONFIG`: Path to the JSON configuration file.
 
 ## Installation
 
@@ -72,9 +94,9 @@ go build -o gmail-download
 
 ## Configuration
 
-Create a JSON configuration file (e.g., config.json) to define actions for specific labels. Here's an example:
+Create a JSON file that defines actions for each label. Example:
 
-```
+```json
 {
   "label_actions": [
     {
@@ -83,12 +105,14 @@ Create a JSON configuration file (e.g., config.json) to define actions for speci
         {
           "subject_filter": "Invoice",
           "download_attachment": true,
+          "attachment_name_filter": "\\.pdf$",
           "mark_as_read": true,
           "delete_email": false,
           "save_to": "/path/to/save",
           "pdf_password": "yourpassword",
-          "filename_pattern": "{date}_{original}",
-          "save_as_pdf": true
+          "filename_pattern": "Invoice.{YYYY}.{MM}.{original}",
+          "save_as_pdf": false,
+          "expected_attachment_count": 1
         }
       ]
     }
@@ -96,22 +120,54 @@ Create a JSON configuration file (e.g., config.json) to define actions for speci
 }
 ```
 
-### Configuration Fields
+### Configuration fields
 
-* **label**: Gmail label to filter emails (e.g., "INBOX" or custom labels).
-* **subject_filter**: A string to filter emails by subject.
-* **download_attachment**: Whether to download attachments (true/false).
-* **attachment_name_filter**: A regex pattern to filter attachments by their filenames (e.g., `"\.pdf$"` for files ending with `.pdf`).
-* **mark_as_read**: Mark the email as read after processing (true/false).
-* **delete_email**: Delete the email after processing (true/false).
-* **save_to**: Directory to save downloaded files or PDFs.
-* **pdf_password**: Password to decrypt PDFs (leave empty if not needed).
-* **filename_pattern**: Pattern for naming files (supports {date} and {original} placeholders).
-* **save_as_pdf**: Save the email content as a PDF (true/false).
+Each entry in `label_actions` has a `label` and a list of `actions`. Each
+action accepts these fields:
+
+- `label`: Gmail label to select messages, for example `INBOX` or a
+  custom label.
+- `subject_filter`: Words sent to Gmail search. Gmail returns messages
+  whose subject contains these terms.
+- `download_attachment`: Set to `true` to download attachments.
+- `attachment_name_filter`: Optional regular expression. A regular
+  expression is a text pattern. Only attachments whose filename matches
+  the pattern are downloaded. Example: `\.pdf$` matches names ending in
+  `.pdf`.
+- `expected_attachment_count`: Optional number. When greater than `0`,
+  the email is processed only when the count of attachments matching
+  `attachment_name_filter` equals this number. When the count is
+  different, the message is skipped: no download, no mark as read, and no
+  delete. `0` or an absent field disables this check. A negative value
+  stops the run with an error.
+- `mark_as_read`: Set to `true` to remove the `UNREAD` label after
+  processing.
+- `delete_email`: Set to `true` to delete the message after processing.
+- `save_to`: Directory for downloaded files and PDFs. The directory must
+  already exist. The run fails if it does not exist.
+- `pdf_password`: Optional password to decrypt downloaded PDF files.
+- `filename_pattern`: Optional pattern for the saved filename. Supports
+  these placeholders, replaced from the email `Date` header:
+  - `{date}`: `YYYY-MM-DD_HH-MM-SS`
+  - `{YYYY}`: four digit year
+  - `{MM}`: two digit month
+  - `{original}`: original attachment filename. For a saved email PDF this
+    is empty.
+  When a pattern uses a date placeholder and the `Date` header cannot be
+  parsed, the run fails with an error.
+- `save_as_pdf`: Set to `true` to save the email body as a PDF. The tool
+  searches the message body parts, including multipart bodies. If an HTML
+  body exists, it renders the HTML with headless Google Chrome. If only a
+  plain text body exists, it writes the text with gofpdf. Without
+  `filename_pattern`, the PDF name is `email_<date>_<id>.pdf`.
+
+When `download_attachment` is `true` and no attachment is saved for a
+message, the tool skips `mark_as_read` and `delete_email` for that message
+and logs a line.
 
 ## Usage
 
-Set up the environment variables:
+Set the environment variables:
 
 ```bash
 export GMAIL_USER=your-email@gmail.com
@@ -123,8 +179,3 @@ Run the tool:
 ```bash
 ./gmail-download
 ```
-
-## OAuth Scopes
-
-The tool uses the `gmail-write` token from `~/.config/google/config.json`, granted with `https://mail.google.com/`. That scope covers reading messages, marking them as read, and deleting them. Scope selection happens during `auth-config google setup --grant gmail-write`, not at runtime.
-
