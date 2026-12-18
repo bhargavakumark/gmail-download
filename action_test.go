@@ -6,60 +6,92 @@ import (
 )
 
 func TestFormatFilename(t *testing.T) {
+	rawDate := "Mon, 02 Jan 2006 15:04:05 -0700"
 	tests := []struct {
 		name             string
 		pattern          string
 		originalFilename string
-		emailDate        string
+		rawDate          string
 		want             string
+		wantErr          bool
 	}{
 		{
 			name:             "replace original placeholder",
 			pattern:          "prefix_{original}_suffix",
 			originalFilename: "test.pdf",
-			emailDate:        "2024-01-01",
+			rawDate:          "not a date",
 			want:             "prefix_test.pdf_suffix",
 		},
 		{
 			name:             "replace date placeholder",
 			pattern:          "file_{date}.pdf",
 			originalFilename: "test.pdf",
-			emailDate:        "2024-01-01_12-00-00",
-			want:             "file_2024-01-01_12-00-00.pdf",
+			rawDate:          rawDate,
+			want:             "file_2006-01-02_15-04-05.pdf",
+		},
+		{
+			name:             "replace year and month placeholders",
+			pattern:          "Rent.Receipt.{YYYY}.{MM}.pdf",
+			originalFilename: "receipt.pdf",
+			rawDate:          rawDate,
+			want:             "Rent.Receipt.2006.01.pdf",
 		},
 		{
 			name:             "replace both placeholders",
 			pattern:          "{date}_{original}",
 			originalFilename: "document.pdf",
-			emailDate:        "2024-01-01_12-00-00",
-			want:             "2024-01-01_12-00-00_document.pdf",
+			rawDate:          rawDate,
+			want:             "2006-01-02_15-04-05_document.pdf",
 		},
 		{
 			name:             "no placeholders",
 			pattern:          "static_filename.pdf",
 			originalFilename: "test.pdf",
-			emailDate:        "2024-01-01",
+			rawDate:          "not a date",
 			want:             "static_filename.pdf",
 		},
 		{
 			name:             "empty pattern",
 			pattern:          "",
 			originalFilename: "test.pdf",
-			emailDate:        "2024-01-01",
+			rawDate:          rawDate,
 			want:             "",
 		},
 		{
 			name:             "multiple occurrences",
 			pattern:          "{original}_{date}_{original}",
 			originalFilename: "file.pdf",
-			emailDate:        "2024-01-01",
-			want:             "file.pdf_2024-01-01_file.pdf",
+			rawDate:          rawDate,
+			want:             "file.pdf_2006-01-02_15-04-05_file.pdf",
+		},
+		{
+			name:             "unparsable date with date placeholder",
+			pattern:          "{YYYY}.{MM}.pdf",
+			originalFilename: "test.pdf",
+			rawDate:          "invalid date string",
+			wantErr:          true,
+		},
+		{
+			name:             "missing date with date placeholder",
+			pattern:          "{YYYY}.{MM}.pdf",
+			originalFilename: "test.pdf",
+			rawDate:          "",
+			wantErr:          true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := formatFilename(tt.pattern, tt.originalFilename, tt.emailDate)
+			got, err := formatFilename(tt.pattern, tt.originalFilename, tt.rawDate)
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("formatFilename() error = nil, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("formatFilename() unexpected error: %v", err)
+			}
 			if got != tt.want {
 				t.Errorf("formatFilename() = %v, want %v", got, tt.want)
 			}
@@ -72,6 +104,7 @@ func TestParseEmailDate(t *testing.T) {
 		name    string
 		dateStr string
 		want    string
+		wantErr bool
 	}{
 		{
 			name:    "RFC1123Z format",
@@ -96,12 +129,12 @@ func TestParseEmailDate(t *testing.T) {
 		{
 			name:    "invalid date",
 			dateStr: "invalid date string",
-			want:    "unknown",
+			wantErr: true,
 		},
 		{
 			name:    "empty string",
 			dateStr: "",
-			want:    "unknown",
+			wantErr: true,
 		},
 		{
 			name:    "realistic email date",
@@ -112,16 +145,25 @@ func TestParseEmailDate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := parseEmailDate(tt.dateStr)
-			if got != tt.want {
-				t.Errorf("parseEmailDate(%q) = %v, want %v", tt.dateStr, got, tt.want)
+			got, err := parseEmailDate(tt.dateStr)
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("parseEmailDate(%q) error = nil, want error", tt.dateStr)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("parseEmailDate(%q) unexpected error: %v", tt.dateStr, err)
+				return
+			}
+			if formatted := got.Format("2006-01-02_15-04-05"); formatted != tt.want {
+				t.Errorf("parseEmailDate(%q) = %v, want %v", tt.dateStr, formatted, tt.want)
 			}
 		})
 	}
 }
 
 func TestParseEmailDate_RealWorldExamples(t *testing.T) {
-	// Test with various real-world email date formats
 	realWorldDates := []struct {
 		dateStr string
 		want    string
@@ -142,32 +184,31 @@ func TestParseEmailDate_RealWorldExamples(t *testing.T) {
 
 	for _, tt := range realWorldDates {
 		t.Run(tt.dateStr, func(t *testing.T) {
-			got := parseEmailDate(tt.dateStr)
-			if got != tt.want {
-				t.Errorf("parseEmailDate(%q) = %v, want %v", tt.dateStr, got, tt.want)
+			got, err := parseEmailDate(tt.dateStr)
+			if err != nil {
+				t.Errorf("parseEmailDate(%q) unexpected error: %v", tt.dateStr, err)
+				return
+			}
+			if formatted := got.Format("2006-01-02_15-04-05"); formatted != tt.want {
+				t.Errorf("parseEmailDate(%q) = %v, want %v", tt.dateStr, formatted, tt.want)
 			}
 		})
 	}
 }
 
 func TestParseEmailDate_ConsistentFormat(t *testing.T) {
-	// Test that the output format is consistent
 	dateStr := "Mon, 02 Jan 2006 15:04:05 -0700"
-	result := parseEmailDate(dateStr)
-
-	// Verify format: YYYY-MM-DD_HH-MM-SS
-	if len(result) != 19 {
-		t.Errorf("parseEmailDate() result length = %d, want 19 (format: YYYY-MM-DD_HH-MM-SS)", len(result))
+	result, err := parseEmailDate(dateStr)
+	if err != nil {
+		t.Fatalf("parseEmailDate() unexpected error: %v", err)
 	}
 
-	// Try to parse the result back to verify it's a valid date format
-	_, err := time.Parse("2006-01-02_15-04-05", result)
-	if err != nil {
-		t.Errorf("parseEmailDate() result %q is not in expected format: %v", result, err)
+	formatted := result.Format("2006-01-02_15-04-05")
+	if len(formatted) != 19 {
+		t.Errorf("parseEmailDate() result length = %d, want 19 (format: YYYY-MM-DD_HH-MM-SS)", len(formatted))
+	}
+
+	if _, err := time.Parse("2006-01-02_15-04-05", formatted); err != nil {
+		t.Errorf("parseEmailDate() result %q is not in expected format: %v", formatted, err)
 	}
 }
-
-
-
-
-

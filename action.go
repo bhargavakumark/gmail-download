@@ -61,15 +61,28 @@ func saveEmailAsPDF(emailID, emailDate, subject, body, saveDir string) error {
 	return nil
 }
 
-func formatFilename(pattern, originalFilename, emailDate string) string {
-	// Replace placeholders in the pattern with actual values
+func formatFilename(pattern, originalFilename, rawDate string) (string, error) {
 	formatted := strings.ReplaceAll(pattern, "{original}", originalFilename)
-	formatted = strings.ReplaceAll(formatted, "{date}", emailDate)
-	return formatted
+
+	needsDate := strings.Contains(pattern, "{date}") ||
+		strings.Contains(pattern, "{YYYY}") ||
+		strings.Contains(pattern, "{MM}")
+	if !needsDate {
+		return formatted, nil
+	}
+
+	parsedTime, err := parseEmailDate(rawDate)
+	if err != nil {
+		return "", err
+	}
+
+	formatted = strings.ReplaceAll(formatted, "{date}", parsedTime.Format("2006-01-02_15-04-05"))
+	formatted = strings.ReplaceAll(formatted, "{YYYY}", parsedTime.Format("2006"))
+	formatted = strings.ReplaceAll(formatted, "{MM}", parsedTime.Format("01"))
+	return formatted, nil
 }
 
-func parseEmailDate(dateStr string) string {
-	// Define possible layouts for parsing email date
+func parseEmailDate(dateStr string) (time.Time, error) {
 	layouts := []string{
 		time.RFC1123Z,                    // Example: Mon, 02 Jan 2006 15:04:05 -0700
 		time.RFC1123,                     // Example: Mon, 02 Jan 2006 15:04:05 MST
@@ -79,13 +92,11 @@ func parseEmailDate(dateStr string) string {
 
 	for _, layout := range layouts {
 		if parsedTime, err := time.Parse(layout, dateStr); err == nil {
-			return parsedTime.Format("2006-01-02_15-04-05")
+			return parsedTime, nil
 		}
 	}
 
-	// Return "unknown" if parsing fails for all layouts
-	log.Printf("ERROR: Failed to parse email date: %s", dateStr)
-	return "unknown"
+	return time.Time{}, fmt.Errorf("cannot parse email date: %q", dateStr)
 }
 
 func processEmails(service *gmail.Service, userID string, labelAction LabelAction) error {
@@ -105,11 +116,10 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 					return fmt.Errorf("retrieve message %s: %w", msg.Id, err)
 				}
 
-				// Parse email date/time
-				emailDate := "unknown"
+				rawDate := ""
 				for _, header := range m.Payload.Headers {
 					if header.Name == "Date" {
-						emailDate = parseEmailDate(header.Value)
+						rawDate = header.Value
 						break
 					}
 				}
@@ -151,7 +161,10 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 						// Apply filename pattern
 						filename := part.Filename
 						if action.FilenamePattern != "" {
-							filename = formatFilename(action.FilenamePattern, part.Filename, emailDate)
+							filename, err = formatFilename(action.FilenamePattern, part.Filename, rawDate)
+							if err != nil {
+								return fmt.Errorf("format filename for message %s: %w", msg.Id, err)
+							}
 						}
 
 						filePath := fmt.Sprintf("%s/%s", dir, filename)
@@ -190,7 +203,7 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 						}
 						body := string(data)
 
-						if err := saveEmailAsPDF(msg.Id, emailDate, subject, body, action.SaveTo); err != nil {
+						if err := saveEmailAsPDF(msg.Id, rawDate, subject, body, action.SaveTo); err != nil {
 							return fmt.Errorf("save email %s as PDF: %w", msg.Id, err)
 						}
 					}
