@@ -141,6 +141,11 @@ func TestParseEmailDate(t *testing.T) {
 			dateStr: "Wed, 15 Jan 2024 10:30:45 +0530",
 			want:    "2024-01-15_10-30-45",
 		},
+		{
+			name:    "zone comment",
+			dateStr: "Tue, 15 Dec 2026 14:44:49 +0530 (IST)",
+			want:    "2026-12-15_14-44-49",
+		},
 	}
 
 	for _, tt := range tests {

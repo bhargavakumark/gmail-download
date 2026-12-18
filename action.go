@@ -90,9 +90,16 @@ func parseEmailDate(dateStr string) (time.Time, error) {
 		"2 Jan 2006 15:04:05 -0700",      // No weekday
 	}
 
-	for _, layout := range layouts {
-		if parsedTime, err := time.Parse(layout, dateStr); err == nil {
-			return parsedTime, nil
+	candidates := []string{dateStr}
+	if idx := strings.LastIndex(dateStr, " ("); idx > 0 && strings.HasSuffix(dateStr, ")") {
+		candidates = append(candidates, dateStr[:idx])
+	}
+
+	for _, candidate := range candidates {
+		for _, layout := range layouts {
+			if parsedTime, err := time.Parse(layout, candidate); err == nil {
+				return parsedTime, nil
+			}
 		}
 	}
 
