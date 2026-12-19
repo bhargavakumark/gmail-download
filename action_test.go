@@ -1,10 +1,19 @@
 package main
 
 import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/api/gmail/v1"
+	"google.golang.org/api/option"
 )
 
 func TestFormatFilename(t *testing.T) {
@@ -282,6 +291,119 @@ func TestValidateFilename(t *testing.T) {
 				t.Errorf("validateFilename(%q) error = %v, wantErr %v", tt.filename, err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestFindTextParts(t *testing.T) {
+	payload := &gmail.MessagePart{Parts: []*gmail.MessagePart{
+		{MimeType: "multipart/alternative", Parts: []*gmail.MessagePart{
+			{MimeType: "text/plain", Body: &gmail.MessagePartBody{Data: "plain"}},
+			{MimeType: "text/html", Body: &gmail.MessagePartBody{Data: "html"}},
+		}},
+	}}
+	plain, htmlPart := findTextParts(payload)
+	if plain != "plain" || htmlPart != "html" {
+		t.Errorf("findTextParts() = (%q, %q), want (%q, %q)", plain, htmlPart, "plain", "html")
+	}
+	if plain, htmlPart := findTextParts(nil); plain != "" || htmlPart != "" {
+		t.Errorf("findTextParts(nil) = (%q, %q), want empty values", plain, htmlPart)
+	}
+}
+
+func TestExtractEmailBody(t *testing.T) {
+	encode := func(text string) string {
+		return base64.URLEncoding.EncodeToString([]byte(text))
+	}
+	tests := []struct {
+		name    string
+		payload *gmail.MessagePart
+		want    string
+		isHTML  bool
+		wantErr bool
+	}{
+		{
+			name: "plain body",
+			payload: &gmail.MessagePart{MimeType: "text/plain", Body: &gmail.MessagePartBody{
+				Data: encode("plain body"),
+			}},
+			want: "plain body",
+		},
+		{
+			name: "nested html body takes precedence",
+			payload: &gmail.MessagePart{Parts: []*gmail.MessagePart{{Parts: []*gmail.MessagePart{
+				{MimeType: "text/plain", Body: &gmail.MessagePartBody{Data: encode("plain body")}},
+				{MimeType: "text/html", Body: &gmail.MessagePartBody{Data: encode("<p>html body</p>")}},
+			}}}},
+			want: "<p>html body</p>", isHTML: true,
+		},
+		{name: "no body", payload: &gmail.MessagePart{MimeType: "multipart/mixed"}, wantErr: true},
+		{name: "invalid base64", payload: &gmail.MessagePart{MimeType: "text/plain", Body: &gmail.MessagePartBody{Data: "%%%"}}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, isHTML, err := extractEmailBody(tt.payload)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("extractEmailBody() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && (got != tt.want || isHTML != tt.isHTML) {
+				t.Errorf("extractEmailBody() = (%q, %v), want (%q, %v)", got, isHTML, tt.want, tt.isHTML)
+			}
+		})
+	}
+}
+
+func TestSaveEmailAsPDF_UsesFilenamePattern(t *testing.T) {
+	dir := t.TempDir()
+	err := saveEmailAsPDF("message-1", "Mon, 02 Jan 2006 15:04:05 -0700", "Subject", "Body", dir, "{YYYY}-{MM}.pdf", false)
+	if err != nil {
+		t.Fatalf("saveEmailAsPDF() error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "2006-01.pdf")); err != nil {
+		t.Fatalf("expected patterned PDF: %v", err)
+	}
+}
+
+func TestSaveEmailAsPDF_InvalidDateWithoutPattern(t *testing.T) {
+	err := saveEmailAsPDF("message-1", "invalid date", "Subject", "Body", t.TempDir(), "", false)
+	if err == nil || !strings.Contains(err.Error(), "parse email date") {
+		t.Fatalf("saveEmailAsPDF() error = %v, want date parsing error", err)
+	}
+}
+
+func TestProcessEmailsNegativeExpectedAttachmentCount(t *testing.T) {
+	err := processEmails(nil, "me", LabelAction{Actions: []Action{{ExpectedAttachmentCount: -1}}})
+	if err == nil || !strings.Contains(err.Error(), "must not be negative") {
+		t.Fatalf("processEmails() error = %v, want negative count error", err)
+	}
+}
+
+func TestProcessEmailsExpectedAttachmentCount(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages":
+			_, _ = w.Write([]byte(`{"messages":[{"id":"msg-1"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/gmail/v1/users/me/messages/msg-1":
+			payload := &gmail.Message{Payload: &gmail.MessagePart{Parts: []*gmail.MessagePart{
+				{Filename: "a.txt", Body: &gmail.MessagePartBody{AttachmentId: "a"}},
+				{Filename: "b.txt", Body: &gmail.MessagePartBody{AttachmentId: "b"}},
+			}}}
+			if err := json.NewEncoder(w).Encode(payload); err != nil {
+				t.Errorf("encode message: %v", err)
+			}
+		default:
+			t.Errorf("unexpected Gmail API request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	service, err := gmail.NewService(context.Background(), option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatalf("gmail.NewService() error = %v", err)
+	}
+	err = processEmails(service, "me", LabelAction{Label: "INBOX", Actions: []Action{{Download: true, ExpectedAttachmentCount: 3}}})
+	if err != nil {
+		t.Fatalf("processEmails() error = %v", err)
 	}
 }
 
