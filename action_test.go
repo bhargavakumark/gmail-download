@@ -352,6 +352,21 @@ func TestExtractEmailBody(t *testing.T) {
 	}
 }
 
+func TestSaveEmailAsPDF_RendersHTML(t *testing.T) {
+	dir := t.TempDir()
+	if err := saveEmailAsPDF("message-html", "Mon, 02 Jan 2006 15:04:05 -0700", "Subject", "<h1>Hello</h1>", dir, "", true); err != nil {
+		t.Fatalf("saveEmailAsPDF() error = %v", err)
+	}
+	path := filepath.Join(dir, "email_2006-01-02_15-04-05_message-html.pdf")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) error = %v", path, err)
+	}
+	if len(data) < 5 || string(data[:5]) != "%PDF-" {
+		t.Fatalf("saved file is not a PDF: %q", data[:min(len(data), 5)])
+	}
+}
+
 func TestSaveEmailAsPDF_UsesFilenamePattern(t *testing.T) {
 	dir := t.TempDir()
 	err := saveEmailAsPDF("message-1", "Mon, 02 Jan 2006 15:04:05 -0700", "Subject", "Body", dir, "{YYYY}-{MM}.pdf", false)
