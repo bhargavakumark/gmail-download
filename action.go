@@ -150,7 +150,10 @@ func saveEmailAsPDF(emailID, rawDate, subject, body, saveDir, filenamePattern st
 		}
 	}
 
-	filePath := fmt.Sprintf("%s/%s", saveDir, filename)
+	if err := validateFilename(filename); err != nil {
+		return fmt.Errorf("invalid PDF filename: %w", err)
+	}
+	filePath := filepath.Join(saveDir, filename)
 
 	if isHTML {
 		if err := renderHTMLToPDF(body, filePath); err != nil {
@@ -178,6 +181,14 @@ func saveEmailAsPDF(emailID, rawDate, subject, body, saveDir, filenamePattern st
 	}
 
 	log.Printf("Saved email as PDF: %s", filePath)
+	return nil
+}
+
+func validateFilename(filename string) error {
+	if filename == "" || filename == "." || filename == ".." ||
+		strings.ContainsAny(filename, `/\\`) || filepath.Base(filename) != filename {
+		return fmt.Errorf("filename must not contain path separators: %q", filename)
+	}
 	return nil
 }
 
@@ -224,6 +235,13 @@ func parseEmailDate(dateStr string) (time.Time, error) {
 	}
 
 	return time.Time{}, fmt.Errorf("cannot parse email date: %q", dateStr)
+}
+
+func attachmentMatchesFilter(filename, filter string) (bool, error) {
+	if filter == "" {
+		return true, nil
+	}
+	return regexp.MatchString(filter, filename)
 }
 
 func attachmentParts(part *gmail.MessagePart) []*gmail.MessagePart {
@@ -274,16 +292,13 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 				if action.Download {
 					var parts []*gmail.MessagePart
 					for _, part := range attachmentParts(m.Payload) {
-						if action.AttachmentNameFilter != "" {
-							matched, err := regexp.MatchString(action.AttachmentNameFilter, part.Filename)
-							if err != nil {
-								return fmt.Errorf("invalid attachment name filter %q: %w", action.AttachmentNameFilter, err)
-							}
-							if !matched {
-								continue
-							}
+						matched, err := attachmentMatchesFilter(part.Filename, action.AttachmentNameFilter)
+						if err != nil {
+							return fmt.Errorf("invalid attachment name filter %q: %w", action.AttachmentNameFilter, err)
 						}
-						parts = append(parts, part)
+						if matched {
+							parts = append(parts, part)
+						}
 					}
 
 					if action.ExpectedAttachmentCount > 0 && len(parts) != action.ExpectedAttachmentCount {
@@ -320,7 +335,10 @@ func processEmails(service *gmail.Service, userID string, labelAction LabelActio
 							}
 						}
 
-						filePath := fmt.Sprintf("%s/%s", dir, filename)
+						if err := validateFilename(filename); err != nil {
+							return fmt.Errorf("invalid attachment filename for message %s: %w", msg.Id, err)
+						}
+						filePath := filepath.Join(dir, filename)
 						if err := os.WriteFile(filePath, data, 0644); err != nil {
 							return fmt.Errorf("save attachment to %s: %w", filePath, err)
 						}

@@ -225,6 +225,66 @@ func TestSaveEmailAsPDF_InvalidDate(t *testing.T) {
 	}
 }
 
+func TestSaveEmailAsPDF_RejectsPathTraversal(t *testing.T) {
+	dir := t.TempDir()
+	err := saveEmailAsPDF("message-1", "Mon, 02 Jan 2006 15:04:05 -0700", "Subject", "Body", dir, "../outside.pdf", false)
+	if err == nil {
+		t.Fatal("saveEmailAsPDF() error = nil, want invalid filename error")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "outside.pdf")); !os.IsNotExist(err) {
+		t.Errorf("path traversal output exists or could not be checked: %v", err)
+	}
+}
+
+func TestAttachmentMatchesFilter(t *testing.T) {
+	tests := []struct {
+		name     string
+		filename string
+		filter   string
+		want     bool
+		wantErr  bool
+	}{
+		{name: "empty filter matches", filename: "report.pdf", want: true},
+		{name: "matching filename", filename: "report.pdf", filter: `\.pdf$`, want: true},
+		{name: "non-matching filename", filename: "report.txt", filter: `\.pdf$`, want: false},
+		{name: "invalid filter returns error", filename: "report.pdf", filter: "[", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := attachmentMatchesFilter(tt.filename, tt.filter)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("attachmentMatchesFilter() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && got != tt.want {
+				t.Errorf("attachmentMatchesFilter() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidateFilename(t *testing.T) {
+	tests := []struct {
+		name     string
+		filename string
+		wantErr  bool
+	}{
+		{name: "plain filename", filename: "receipt.pdf"},
+		{name: "parent traversal", filename: "../outside.pdf", wantErr: true},
+		{name: "nested traversal", filename: "folder/../outside.pdf", wantErr: true},
+		{name: "absolute path", filename: "/tmp/outside.pdf", wantErr: true},
+		{name: "backslash path", filename: `..\outside.pdf`, wantErr: true},
+		{name: "empty filename", filename: "", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateFilename(tt.filename)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("validateFilename(%q) error = %v, wantErr %v", tt.filename, err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestParseEmailDate_ConsistentFormat(t *testing.T) {
 	dateStr := "Mon, 02 Jan 2006 15:04:05 -0700"
 	result, err := parseEmailDate(dateStr)
