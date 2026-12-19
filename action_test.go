@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -198,6 +200,28 @@ func TestParseEmailDate_RealWorldExamples(t *testing.T) {
 				t.Errorf("parseEmailDate(%q) = %v, want %v", tt.dateStr, formatted, tt.want)
 			}
 		})
+	}
+}
+
+func TestSaveEmailAsPDF(t *testing.T) {
+	dir := t.TempDir()
+	if err := saveEmailAsPDF("message-1", "Mon, 02 Jan 2006 15:04:05 -0700", "Subject", "Body", dir, "", false); err != nil {
+		t.Fatalf("saveEmailAsPDF() error = %v", err)
+	}
+	path := filepath.Join(dir, "email_2006-01-02_15-04-05_message-1.pdf")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) error = %v", path, err)
+	}
+	if len(data) == 0 || string(data[:min(len(data), 5)]) != "%PDF-" {
+		t.Fatalf("saved file is not a PDF: %q", data[:min(len(data), 5)])
+	}
+}
+
+func TestSaveEmailAsPDF_InvalidDate(t *testing.T) {
+	err := saveEmailAsPDF("message-1", "invalid date", "Subject", "Body", t.TempDir(), "", false)
+	if err == nil {
+		t.Fatal("saveEmailAsPDF() error = nil, want invalid date error")
 	}
 }
 
