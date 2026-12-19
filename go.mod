@@ -3,7 +3,7 @@ module github.com/bhargavakumark/gmail-download
 go 1.23
 
 require (
-	github.com/bhargavakumark/auth-config v0.0.0
+	github.com/bhargavakumark/auth-config v0.0.0-20261217180627-fc3ae2621bb5
 	github.com/jung-kurt/gofpdf v1.16.2
 	github.com/pdfcpu/pdfcpu v0.9.1
 	google.golang.org/api v0.211.0
@@ -40,5 +40,3 @@ require (
 	google.golang.org/protobuf v1.35.2 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
-
-replace github.com/bhargavakumark/auth-config => ../auth-config
